@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>So sánh SQL vs NoSQL</title>
+  <style>
+  :root {
+    --bg-color: #f5f7fa;
+    --card-bg: #fff;
+    --primary-color: #007bff;
+    --good-color: #28a745;
+    --warning-color: #ffc107;
+    --error-color: #dc3545;
+    --text-color: #333;
+    --muted-color: #6c757d;
+    --font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+    --border-radius: 8px;
+    --shadow: 0 2px 8px rgba(0,0,0,0.1);
+  }
+
+  body {
+    margin: 0;
+    padding: 20px;
+    background-color: var(--bg-color);
+    font-family: var(--font-family);
+    color: var(--text-color);
+  }
+
+  .container {
+    max-width: 720px;
+    margin: 0 auto;
+    background: var(--card-bg);
+    border-radius: var(--border-radius);
+    box-shadow: var(--shadow);
+    padding: 24px 32px;
+  }
+
+  .header {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    margin-bottom: 18px;
+    border-bottom: 1px solid #ddd;
+    padding-bottom: 12px;
+  }
+
+  .title {
+    font-size: 1.6rem;
+    font-weight: 700;
+    margin-bottom: 4px;
+  }
+
+  .subtitle {
+    font-size: 1rem;
+    color: var(--muted-color);
+  }
+
+  .small-muted {
+    font-size: 0.875rem;
+    color: var(--muted-color);
+  }
+
+  .btn {
+    background-color: var(--primary-color);
+    color: white;
+    border: none;
+    padding: 12px 24px;
+    font-size: 1rem;
+    border-radius: var(--border-radius);
+    cursor: pointer;
+    transition: background-color 0.3s ease;
+    box-shadow: 0 2px 6px rgba(0,123,255,0.4);
+  }
+
+  .btn:hover {
+    background-color: #0056b3;
+  }
+
+  .btn-danger {
+    background-color: var(--error-color);
+    box-shadow: 0 2px 6px rgba(220,53,69,0.4);
+  }
+
+  .btn-info {
+    background-color: #17a2b8;
+    box-shadow: 0 2px 6px rgba(23,162,184,0.4);
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 18px;
+    margin-top: 12px;
+  }
+
+  .metric-card {
+    background-color: var(--card-bg);
+    border-radius: var(--border-radius);
+    box-shadow: var(--shadow);
+    padding: 16px 20px;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .card-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 10px;
+  }
+
+  .metric-name {
+    font-weight: 600;
+    font-size: 1.1rem;
+    margin-bottom: 4px;
+  }
+
+  .metric-note {
+    font-size: 0.875rem;
+    color: var(--muted-color);
+  }
+
+  .metric-value {
+    font-size: 1.5rem;
+    font-weight: 700;
+  }
+
+  .val-good {
+    color: var(--good-color);
+  }
+
+  .val-warning {
+    color: var(--warning-color);
+  }
+
+  .muted-row {
+    display: flex;
+    gap: 8px;
+    font-size: 0.9rem;
+    color: var(--muted-color);
+    margin-bottom: 8px;
+  }
+
+  .detail-pill {
+    background: #e9ecef;
+    border-radius: 16px;
+    padding: 4px 10px;
+    white-space: nowrap;
+  }
+
+  .err {
+    font-family: monospace;
+    font-size: 0.8rem;
+    color: var(--error-color);
+    background: #f8d7da;
+    padding: 8px 12px;
+    border-radius: 6px;
+    overflow-x: auto;
+    margin-top: 8px;
+  }
+
+  .next-steps {
+    margin-top: 28px;
+    display: flex;
+    justify-content: flex-start;
+  }
+
+  .next-steps .left {
+    max-width: 480px;
+  }
+
+  code {
+    background: #e2e3e5;
+    padding: 2px 6px;
+    border-radius: 4px;
+    font-family: monospace;
+    font-weight: 600;
+  }
+  </style>
+  <script>
+    function confirmDelete() {
+      return confirm('Bạn có chắc chắn muốn xóa tất cả sản phẩm khỏi cả PostgreSQL và MongoDB?');
+    }
+  </script>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div>
+        <div class="title">
+          So sánh PostgreSQL vs MongoDB
+          ({{ results.num_products if results else 1000 }} products)
+        </div>
+        <div class="subtitle">Nhấn "Run test" để chèn & truy vấn dữ liệu</div>
+      </div>
+      <div class="small-muted">Local test</div>
+    </div>
+
+    <!-- Form Run Test và Thêm 1000 sản phẩm -->
+    <form action="/action" method="post" style="margin:18px 0; display: flex; gap: 8px; align-items: center;">
+      <input type="number" name="num_products" value="{{ results.num_products if results else 1000 }}" min="1" style="padding:10px; border:1px solid #ccc; border-radius:6px; width:120px;">
+      <button class="btn" type="submit" name="action" value="run_test">Run test</button>
+      <button class="btn btn-info" type="submit" name="action" value="add_1000">Thêm 1000 sản phẩm</button>
+    </form>
+
+    <!-- Nút Xóa tất cả sản phẩm -->
+    <form action="/delete-products" method="post" onsubmit="return confirmDelete();" style="margin-bottom: 18px;">
+      <button class="btn btn-danger" type="submit">
+        Xóa tất cả sản phẩm
+      </button>
+    </form>
+
+    {% if results %}
+      {% if message_type == 'insert' %}
+        <!-- Hiển thị thông báo thêm thành công -->
+        <div class="metric-card" style="margin-top: 12px; padding: 20px; background-color: #e6ffe6; border-radius: 8px; box-shadow: var(--shadow);">
+          <div class="metric-name" style="color: var(--good-color); font-weight: 600; font-size: 1.2rem;">
+            PostgreSQL và MongoDB đã thêm thành công {{ results.num_products }} sản phẩm!
+          </div>
+          <div class="small-muted" style="margin-top: 6px;">
+            Bạn có thể nhấn "Run test" để đo hiệu năng truy vấn.
+          </div>
+        </div>
+
+      {% elif message_type == 'run_test' %}
+        <!-- Hiển thị thông số tốc độ insert + query + count -->
+        <div class="grid" style="margin-top: 12px;">
+          <div class="metric-card">
+            <div class="card-top">
+              <div>
+                <div class="metric-name">PostgreSQL — Insert</div>
+                <div class="metric-note small-muted">Thời gian thêm {{ results.num_products }} product</div>
+              </div>
+              <div class="metric-value val-good">
+                {{ results.postgres.insert_time | default('N/A') | float | round(4) }} s
+              </div>
+            </div>
+            <div class="muted-row">
+              <div class="detail-pill">Query time: {{ results.postgres.query_time | default('N/A') | float | round(4) }} s</div>
+              <div class="detail-pill">Count: {{ results.postgres.count | default('N/A') }}</div>
+            </div>
+            {% if results.postgres.error %}
+              <pre class="err">{{ results.postgres.error }}</pre>
+            {% endif %}
+          </div>
+
+          <div class="metric-card">
+            <div class="card-top">
+              <div>
+                <div class="metric-name">MongoDB — Insert</div>
+                <div class="metric-note small-muted">Thời gian thêm {{ results.num_products }} product</div>
+              </div>
+              <div class="metric-value val-warning">
+                {{ results.mongo.insert_time | default('N/A') | float | round(4) }} s
+              </div>
+            </div>
+            <div class="muted-row">
+              <div class="detail-pill">Query time: {{ results.mongo.query_time | default('N/A') | float | round(4) }} s</div>
+              <div class="detail-pill">Count: {{ results.mongo.count | default('N/A') }}</div>
+            </div>
+            {% if results.mongo.error %}
+              <pre class="err">{{ results.mongo.error }}</pre>
+            {% endif %}
+          </div>
+        </div>
+
+      {% else %}
+        <!-- Mặc định hoặc lỗi -->
+        <div class="metric-card" style="margin-top:8px;">
+          <div class="card-top">
+            <div>
+              <div class="metric-name">Chưa chạy</div>
+              <div class="metric-note small-muted">Nhấn "Run test" để bắt đầu đo.</div>
+            </div>
+            <div class="metric-value" style="color:var(--muted)">—</div>
+          </div>
+        </div>
+      {% endif %}
+    {% else %}
+      <div class="metric-card" style="margin-top:8px;">
+        <div class="card-top">
+          <div>
+            <div class="metric-name">Chưa chạy</div>
+            <div class="metric-note small-muted">Nhấn "Run test" để bắt đầu đo.</div>
+          </div>
+          <div class="metric-value" style="color:var(--muted)">—</div>
+        </div>
+      </div>
+    {% endif %}
+
+    <div class="next-steps">
+      <div class="left">
+        <div style="font-weight:600">Ghi chú</div>
+        <div class="small-muted" style="margin-top:6px">
+          Nếu DB chưa chạy hoặc cấu hình sai, lỗi sẽ hiển thị ở phần <code>error</code> trên mỗi card.
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>
