@@ -87,6 +87,24 @@
     box-shadow: 0 2px 6px rgba(23,162,184,0.4);
   }
 
+  .btn-warning {
+    background-color: #ffc107;
+    color: #212529;
+    box-shadow: 0 2px 6px rgba(255,193,7,0.4);
+  }
+
+  .btn-success {
+    background-color: #28a745;
+    box-shadow: 0 2px 6px rgba(40,167,69,0.4);
+  }
+
+  .btn-disabled {
+    background-color: #ccc;
+    color: #666;
+    cursor: not-allowed;
+    box-shadow: none;
+  }
+
   .grid {
     display: grid;
     grid-template-columns: 1fr 1fr;
@@ -190,18 +208,26 @@
       <div>
         <div class="title">
           So sánh PostgreSQL vs MongoDB
-          ({{ results.num_products if results else 1000 }} products)
+          ({{ results.num_products if results else 1000 }} sản phẩm)
         </div>
         <div class="subtitle">Nhấn "Run test" để chèn & truy vấn dữ liệu</div>
       </div>
       <div class="small-muted">Local test</div>
     </div>
 
-    <!-- Form Run Test và Thêm 1000 sản phẩm -->
+    <!-- Form Run Test và các nút -->
     <form action="/action" method="post" style="margin:18px 0; display: flex; gap: 8px; align-items: center;">
-      <input type="number" name="num_products" value="{{ results.num_products if results else 1000 }}" min="1" style="padding:10px; border:1px solid #ccc; border-radius:6px; width:120px;">
+      <input type="number" name="num_products" value="{{ results.num_products if results else 1000 }}" min="1" required
+             style="padding:10px; border:1px solid #ccc; border-radius:6px; width:120px;">
       <button class="btn" type="submit" name="action" value="run_test">Run test</button>
-      <button class="btn btn-info" type="submit" name="action" value="add_1000">Thêm 1000 sản phẩm</button>
+      <button class="btn btn-info" type="submit" name="action" value="add_1000">Thêm sản phẩm</button>
+      <button class="btn btn-warning" type="submit" name="action" value="optimize_step_2">Tối ưu hóa</button>
+      <button 
+  class="btn {% if optimized %}btn-success{% else %}btn-disabled{% endif %}" 
+  type="submit" name="action" value="optimized_test"
+  {% if not optimized %}disabled{% endif %}>
+  Thử nghiệm tối ưu
+</button>
     </form>
 
     <!-- Nút Xóa tất cả sản phẩm -->
@@ -213,7 +239,7 @@
 
     {% if results %}
       {% if message_type == 'insert' %}
-        <!-- Hiển thị thông báo thêm thành công -->
+        <!-- Thông báo thêm thành công -->
         <div class="metric-card" style="margin-top: 12px; padding: 20px; background-color: #e6ffe6; border-radius: 8px; box-shadow: var(--shadow);">
           <div class="metric-name" style="color: var(--good-color); font-weight: 600; font-size: 1.2rem;">
             PostgreSQL và MongoDB đã thêm thành công {{ results.num_products }} sản phẩm!
@@ -224,13 +250,13 @@
         </div>
 
       {% elif message_type == 'run_test' %}
-        <!-- Hiển thị thông số tốc độ insert + query + count -->
+        <!-- Kết quả Run test -->
         <div class="grid" style="margin-top: 12px;">
           <div class="metric-card">
             <div class="card-top">
               <div>
                 <div class="metric-name">PostgreSQL — Insert</div>
-                <div class="metric-note small-muted">Thời gian thêm {{ results.num_products }} product</div>
+                <div class="metric-note small-muted">Thời gian thêm {{ results.num_products }} sản phẩm</div>
               </div>
               <div class="metric-value val-good">
                 {{ results.postgres.insert_time | default('N/A') | float | round(4) }} s
@@ -249,9 +275,10 @@
             <div class="card-top">
               <div>
                 <div class="metric-name">MongoDB — Insert</div>
-                <div class="metric-note small-muted">Thời gian thêm {{ results.num_products }} product</div>
+                <div class="metric-note small-muted">Thời gian thêm {{ results.num_products }} sản phẩm</div>
               </div>
-              <div class="metric-value val-warning">
+              <div class="metric-value 
+                   {% if results.mongo.insert_time | float <= 1 %}val-good{% else %}val-warning{% endif %}">
                 {{ results.mongo.insert_time | default('N/A') | float | round(4) }} s
               </div>
             </div>
@@ -265,8 +292,61 @@
           </div>
         </div>
 
+      {% elif message_type == 'optimize_step_2' %}
+        <!-- Thông báo tối ưu hóa -->
+        <div class="metric-card" style="margin-top: 12px; padding: 20px; background-color: #fff3cd; border-radius: 8px; box-shadow: var(--shadow);">
+          <div class="metric-name" style="color: var(--warning-color); font-weight: 600; font-size: 1.2rem;">
+             Đã thực hiện tối ưu hóa!
+          </div>
+          <div class="small-muted" style="margin-top: 6px;">
+            Hệ thống đã áp dụng các tối ưu hóa cần thiết.
+          </div>
+        </div>
+
+      {% elif message_type == 'optimized_test' %}
+        <!-- Kết quả sau tối ưu -->
+        <div class="grid" style="margin-top: 12px;">
+          <div class="metric-card">
+            <div class="card-top">
+              <div>
+                <div class="metric-name">PostgreSQL — Insert (Tối ưu)</div>
+                <div class="metric-note small-muted">Thời gian thêm {{ results.num_products }} sản phẩm</div>
+              </div>
+              <div class="metric-value val-good">
+                {{ results.postgres.insert_time_optimized | default('N/A') | float | round(4) }} s
+              </div>
+            </div>
+            <div class="muted-row">
+              <div class="detail-pill">Query time: {{ results.postgres.query_time_optimized | default('N/A') | float | round(4) }} s</div>
+              <div class="detail-pill">Count: {{ results.postgres.count_optimized | default('N/A') }}</div>
+            </div>
+            {% if results.postgres.error_optimized %}
+              <pre class="err">{{ results.postgres.error_optimized }}</pre>
+            {% endif %}
+          </div>
+
+          <div class="metric-card">
+            <div class="card-top">
+              <div>
+                <div class="metric-name">MongoDB — Insert (Tối ưu)</div>
+                <div class="metric-note small-muted">Thời gian thêm {{ results.num_products }} sản phẩm</div>
+              </div>
+              <div class="metric-value 
+                   {% if results.mongo.insert_time_optimized | float <= 1 %}val-good{% else %}val-warning{% endif %}">
+                {{ results.mongo.insert_time_optimized | default('N/A') | float | round(4) }} s
+              </div>
+            </div>
+            <div class="muted-row">
+              <div class="detail-pill">Query time: {{ results.mongo.query_time_optimized | default('N/A') | float | round(4) }} s</div>
+              <div class="detail-pill">Count: {{ results.mongo.count_optimized | default('N/A') }}</div>
+            </div>
+            {% if results.mongo.error_optimized %}
+              <pre class="err">{{ results.mongo.error_optimized }}</pre>
+            {% endif %}
+          </div>
+        </div>
+
       {% else %}
-        <!-- Mặc định hoặc lỗi -->
         <div class="metric-card" style="margin-top:8px;">
           <div class="card-top">
             <div>
