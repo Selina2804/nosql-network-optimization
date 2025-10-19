@@ -1,34 +1,46 @@
-from flask import Flask, render_template, request, redirect
+from flask import Flask, render_template, request, redirect, make_response
+from pymongo import MongoClient, InsertOne, WriteConcern
 import psycopg2
 from psycopg2 import OperationalError
 from psycopg2.extras import execute_values
-from pymongo import MongoClient, InsertOne, WriteConcern
+
 import random
 import string
 import time
+import gzip
+import io
+import threading
 
 app = Flask(__name__)
 
-# ---------------- CẤU HÌNH ----------------
+# ==========================
+# 1. CẤU HÌNH DATABASE
+# ==========================
+
 PG_HOST = "localhost"
 PG_DB = "testdb"
 PG_USER = "postgres"
 PG_PASSWORD = "2004"
 PG_PORT = "5432"
 
-MONGO_URI = "mongodb+srv://Horizon:YmMnKUhPgNM2XVgx@cluster0.ukqflj0.mongodb.net/test_db?retryWrites=true&w=majority&appName=Cluster0"
+MONGO_URI = (
+    "mongodb+srv://Horizon:YmMnKUhPgNM2XVgx@cluster0.ukqflj0.mongodb.net/test_db"
+    "?retryWrites=true&w=majority&appName=Cluster0"
+)
 MONGO_DB = "test_db"
 
-# ---------------- KẾT NỐI POSTGRES ----------------
+# ==========================
+# 2. KẾT NỐI DATABASE
+# ==========================
+
 pg_conn, pg_cur = None, None
+mongo_client, mongo_db = None, None
+
 try:
     pg_conn = psycopg2.connect(
-        dbname=PG_DB,
-        user=PG_USER,
-        password=PG_PASSWORD,
-        host=PG_HOST,
-        port=PG_PORT
+        dbname=PG_DB, user=PG_USER, password=PG_PASSWORD, host=PG_HOST, port=PG_PORT
     )
+    pg_conn.autocommit = False
     pg_cur = pg_conn.cursor()
     pg_cur.execute("""
         CREATE TABLE IF NOT EXISTS products (
@@ -40,17 +52,39 @@ try:
     """)
     pg_conn.commit()
 except OperationalError as e:
-    print(f"[ERROR] PostgreSQL connection: {e}")
+    print(f"[ERROR] PostgreSQL: {e}")
 
-# ---------------- KẾT NỐI MONGODB ----------------
-mongo_client, mongo_db = None, None
 try:
-    mongo_client = MongoClient(MONGO_URI)
+    mongo_client = MongoClient(MONGO_URI, maxPoolSize=50, wTimeoutMS=1000)
     mongo_db = mongo_client[MONGO_DB]
 except Exception as e:
-    print(f"[ERROR] MongoDB connection: {e}")
+    print(f"[ERROR] MongoDB: {e}")
 
-# ---------------- HÀM HỖ TRỢ ----------------
+# ==========================
+# 3. CACHE & OBSERVABILITY
+# ==========================
+
+# Cache tạm trong RAM
+cache = {
+    "postgres": {},
+    "mongo": {}
+}
+
+def get_cache(db, key):
+    if key in cache[db]:
+        print(f"[CACHE HIT] {db} - {key}")
+        return cache[db][key]
+    print(f"[CACHE MISS] {db} - {key}")
+    return None
+
+def set_cache(db, key, value):
+    cache[db][key] = value
+    print(f"[CACHE SET] {db} - {key}")
+
+# ==========================
+# 4. HÀM HỖ TRỢ
+# ==========================
+
 def random_string(length=10):
     return ''.join(random.choices(string.ascii_letters, k=length))
 
@@ -61,108 +95,129 @@ def random_product():
         "category": random.choice(["A", "B", "C", "D"])
     }
 
-# ---------------- ROUTE GIAO DIỆN ----------------
+def render_gzip(template_name, **context):
+    start = time.time()
+    html = render_template(template_name, **context)
+    elapsed = time.time() - start
+
+    buf = io.BytesIO()
+    with gzip.GzipFile(fileobj=buf, mode='w') as gz:
+        gz.write(html.encode('utf-8'))
+
+    resp = make_response(buf.getvalue())
+    resp.headers['Content-Encoding'] = 'gzip'
+    resp.headers['Content-Type'] = 'text/html; charset=utf-8'
+    resp.headers['Cache-Control'] = 'no-transform, max-age=0, must-revalidate'
+
+    print(f"[NETWORK] Rendered + Gzipped in {elapsed:.4f}s")
+    return resp
+
+# ==========================
+# 5. GIAO DIỆN
+# ==========================
+
 @app.route("/", methods=["GET"])
 def index():
-    return render_template("index.html", results=None, message_type=None, optimized=False)
+    return render_gzip("index.html", results=None, message_type=None, optimized=False)
 
-# ---------------- ROUTE XỬ LÝ ----------------
+# ==========================
+# 6. XỬ LÝ FORM
+# ==========================
+
 @app.route("/action", methods=["POST"])
 def action():
     if pg_conn is None or pg_cur is None or mongo_db is None:
-        return render_template("index.html", results=None, error="Không kết nối được database.", optimized=False)
+        return render_gzip("index.html", error="Không kết nối được database.", results=None, optimized=False)
 
     action = request.form.get("action")
-    num_products_raw = request.form.get("num_products", "1000").strip()
-
-    try:
-        num_products = int(num_products_raw)
-        if num_products <= 0:
-            num_products = 1000
-    except:
+    num_products = int(request.form.get("num_products", "1000") or 1000)
+    if num_products <= 0:
         num_products = 1000
 
     results = {"num_products": num_products, "postgres": {}, "mongo": {}}
     optimized, message_type = False, None
 
     try:
-        # ---------------- THÊM 1000 SẢN PHẨM ----------------
+        # ---------------- ADD 1000 ----------------
         if action == "add_1000":
             products_pg = [random_product() for _ in range(1000)]
             products_mongo = [random_product() for _ in range(1000)]
 
-            # PostgreSQL insert
-            start = time.time()
-            execute_values(pg_cur,
-                "INSERT INTO products (name, price, category) VALUES %s",
-                [(p["name"], p["price"], p["category"]) for p in products_pg]
-            )
+            t0 = time.time()
+            execute_values(pg_cur, "INSERT INTO products (name, price, category) VALUES %s",
+                           [(p["name"], p["price"], p["category"]) for p in products_pg])
             pg_conn.commit()
-            results["postgres"]["insert_time"] = time.time() - start
+            results["postgres"]["insert_time"] = time.time() - t0
 
-            # MongoDB insert
-            start = time.time()
+            t0 = time.time()
             mongo_db.products.insert_many(products_mongo, ordered=False, bypass_document_validation=True)
-            results["mongo"]["insert_time"] = time.time() - start
+            results["mongo"]["insert_time"] = time.time() - t0
 
-            # Đếm sản phẩm
+            # Cache số lượng
             pg_cur.execute("SELECT COUNT(*) FROM products")
-            results["postgres"]["count"] = pg_cur.fetchone()[0]
-            results["mongo"]["count"] = mongo_db.products.count_documents({})
+            count_pg = pg_cur.fetchone()[0]
+            set_cache("postgres", "count", count_pg)
+
+            count_mongo = mongo_db.products.count_documents({})
+            set_cache("mongo", "count", count_mongo)
+
+            results["postgres"]["count"] = count_pg
+            results["mongo"]["count"] = count_mongo
             message_type = "insert"
 
         # ---------------- RUN TEST ----------------
         elif action == "run_test":
-            products_pg = [random_product() for _ in range(num_products)]
-            products_mongo = [random_product() for _ in range(num_products)]
+            # Kiểm tra cache trước
+            cached_pg = get_cache("postgres", f"num_{num_products}")
+            cached_mongo = get_cache("mongo", f"num_{num_products}")
 
-            # PostgreSQL insert
-            start = time.time()
-            execute_values(pg_cur,
-                "INSERT INTO products (name, price, category) VALUES %s",
-                [(p["name"], p["price"], p["category"]) for p in products_pg]
-            )
-            pg_conn.commit()
-            results["postgres"]["insert_time"] = time.time() - start
+            if cached_pg and cached_mongo:
+                results["postgres"], results["mongo"] = cached_pg, cached_mongo
+                message_type = "run_test_cached"
+            else:
+                products_pg = [random_product() for _ in range(num_products)]
+                products_mongo = [random_product() for _ in range(num_products)]
 
-            # PostgreSQL query
-            start = time.time()
-            pg_cur.execute("SELECT * FROM products WHERE price > 50 LIMIT %s", (num_products,))
-            pg_cur.fetchall()
-            results["postgres"]["query_time"] = time.time() - start
-            pg_cur.execute("SELECT COUNT(*) FROM products")
-            results["postgres"]["count"] = pg_cur.fetchone()[0]
+                t0 = time.time()
+                execute_values(pg_cur, "INSERT INTO products (name, price, category) VALUES %s",
+                               [(p["name"], p["price"], p["category"]) for p in products_pg])
+                pg_conn.commit()
+                results["postgres"]["insert_time"] = time.time() - t0
 
-            # MongoDB insert
-            start = time.time()
-            mongo_db.products.insert_many(products_mongo, ordered=False, bypass_document_validation=True)
-            results["mongo"]["insert_time"] = time.time() - start
+                t0 = time.time()
+                pg_cur.execute("SELECT * FROM products WHERE price > 50 LIMIT %s", (num_products,))
+                pg_cur.fetchall()
+                results["postgres"]["query_time"] = time.time() - t0
 
-            # MongoDB query
-            start = time.time()
-            list(mongo_db.products.find({"price": {"$gt": 50}}).limit(num_products))
-            results["mongo"]["query_time"] = time.time() - start
-            results["mongo"]["count"] = mongo_db.products.count_documents({})
-            message_type = "run_test"
+                t0 = time.time()
+                mongo_db.products.insert_many(products_mongo, ordered=False)
+                results["mongo"]["insert_time"] = time.time() - t0
 
-        # ---------------- TỐI ƯU HÓA ----------------
+                t0 = time.time()
+                list(mongo_db.products.find({"price": {"$gt": 50}}).limit(num_products))
+                results["mongo"]["query_time"] = time.time() - t0
+
+                results["postgres"]["count"] = pg_cur.rowcount
+                results["mongo"]["count"] = mongo_db.products.count_documents({})
+
+                # Lưu cache
+                set_cache("postgres", f"num_{num_products}", results["postgres"])
+                set_cache("mongo", f"num_{num_products}", results["mongo"])
+                message_type = "run_test"
+
+        # ---------------- TỐI ƯU ----------------
         elif action == "optimize_step_2":
-            pg_cur.execute("DELETE FROM products")
+            pg_cur.execute("TRUNCATE products RESTART IDENTITY;")
             pg_conn.commit()
             mongo_db.products.delete_many({})
 
-            # Index PostgreSQL
-            pg_cur.execute("CREATE INDEX IF NOT EXISTS idx_category ON products(category)")
             pg_cur.execute("CREATE INDEX IF NOT EXISTS idx_price ON products(price)")
             pg_cur.execute("ANALYZE products")
             pg_conn.commit()
-
-            # Index MongoDB
-            mongo_db.products.create_index("category")
             mongo_db.products.create_index("price")
 
-            results["postgres"]["message"] = "Đã xóa dữ liệu + tạo index + ANALYZE."
-            results["mongo"]["message"] = "Đã xóa dữ liệu + tạo index."
+            results["postgres"]["message"] = "Đã tạo index PostgreSQL"
+            results["mongo"]["message"] = "Đã tạo index MongoDB"
             message_type = "optimize_step_2"
             optimized = True
 
@@ -171,45 +226,42 @@ def action():
             products_pg = [random_product() for _ in range(num_products)]
             products_mongo = [random_product() for _ in range(num_products)]
 
-            # PostgreSQL insert
-            start = time.time()
-            execute_values(pg_cur,
-                "INSERT INTO products (name, price, category) VALUES %s",
-                [(p["name"], p["price"], p["category"]) for p in products_pg]
-            )
-            pg_conn.commit()
-            results["postgres"]["insert_time_optimized"] = time.time() - start
+            def insert_postgres():
+                t0 = time.time()
+                execute_values(pg_cur, "INSERT INTO products (name, price, category) VALUES %s",
+                               [(p["name"], p["price"], p["category"]) for p in products_pg])
+                pg_conn.commit()
+                results["postgres"]["insert_time_optimized"] = time.time() - t0
 
-            # PostgreSQL query
-            start = time.time()
-            pg_cur.execute("SELECT * FROM products WHERE price > 50 LIMIT %s", (num_products,))
-            pg_cur.fetchall()
-            results["postgres"]["query_time_optimized"] = time.time() - start
-            pg_cur.execute("SELECT COUNT(*) FROM products")
-            results["postgres"]["count_optimized"] = pg_cur.fetchone()[0]
+            def insert_mongo():
+                fast_col = mongo_db.products.with_options(write_concern=WriteConcern(w=0, j=False))
+                t0 = time.time()
+                fast_col.insert_many(products_mongo, ordered=False)
+                results["mongo"]["insert_time_optimized"] = time.time() - t0
 
-            # MongoDB insert tối ưu
-            mongo_db.products.drop_indexes()
-            fast_collection = mongo_db.products.with_options(
-                write_concern=WriteConcern(w=0, j=False)  # tắt xác nhận & journal để tăng tốc
-            )
-            start = time.time()
-            requests = [InsertOne(p) for p in products_mongo]
-            fast_collection.bulk_write(requests, ordered=False)
-            results["mongo"]["insert_time_optimized"] = time.time() - start
+            t1 = threading.Thread(target=insert_postgres)
+            t2 = threading.Thread(target=insert_mongo)
+            t1.start(); t2.start()
+            t1.join(); t2.join()
 
-            # Tạo lại index sau khi insert
-            mongo_db.products.create_index("category")
-            mongo_db.products.create_index("price")
+            def query_pg():
+                t0 = time.time()
+                pg_cur.execute("SELECT * FROM products WHERE price > 50 LIMIT %s", (num_products,))
+                pg_cur.fetchall()
+                results["postgres"]["query_time_optimized"] = time.time() - t0
 
-            # MongoDB query ép index
-            start = time.time()
-            list(mongo_db.products.find({"price": {"$gt": 50}})
-                                  .hint("price_1")
-                                  .limit(num_products))
-            results["mongo"]["query_time_optimized"] = time.time() - start
+            def query_mongo():
+                t0 = time.time()
+                list(mongo_db.products.find({"price": {"$gt": 50}}).hint("price_1").limit(num_products))
+                results["mongo"]["query_time_optimized"] = time.time() - t0
+
+            q1 = threading.Thread(target=query_pg)
+            q2 = threading.Thread(target=query_mongo)
+            q1.start(); q2.start()
+            q1.join(); q2.join()
+
+            results["postgres"]["count_optimized"] = pg_cur.rowcount
             results["mongo"]["count_optimized"] = mongo_db.products.count_documents({})
-
             message_type = "optimized_test"
             optimized = True
 
@@ -217,20 +269,33 @@ def action():
         results["postgres"]["error"] = str(e)
         results["mongo"]["error"] = str(e)
 
-    return render_template("index.html", results=results, message_type=message_type, optimized=optimized)
+    return render_gzip("index.html", results=results, message_type=message_type, optimized=optimized)
 
-# ---------------- DELETE ALL ----------------
+# ==========================
+# 7. XÓA SẢN PHẨM
+# ==========================
+
 @app.route("/delete-products", methods=["POST"])
 def delete_products():
-    if pg_cur is not None and pg_conn is not None and mongo_db is not None:
+    if pg_cur is not None and pg_conn is not None and not pg_conn.closed and mongo_db is not None:
         try:
             pg_cur.execute("DELETE FROM products")
             pg_conn.commit()
             mongo_db.products.delete_many({})
+            # Xóa cache
+            cache["postgres"].clear()
+            cache["mongo"].clear()
+            print("[OK] Đã xóa toàn bộ sản phẩm và cache.")
         except Exception as e:
             print(f"[ERROR] Delete: {e}")
+    else:
+        print("[WARN] Không thể xóa vì DB chưa kết nối.")
     return redirect("/")
 
-# ---------------- RUN APP ----------------
+
+# ==========================
+# 8. CHẠY ỨNG DỤNG
+# ==========================
+
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(debug=False, threaded=True, use_reloader=False)
